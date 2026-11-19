@@ -33,4 +33,6 @@ __pycache__/
 *~
 .DS_Store
 Thumbs.db
+convert_meshes_to_glb.jobs
 convert_meshes_to_glb
+.cursor

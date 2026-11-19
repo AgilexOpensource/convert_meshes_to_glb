@@ -130,6 +130,50 @@ python3 convert_meshes_to_glb.py \
 
 `robot.urdf` 和 `robot_collision.urdf` 会重新写成 `robot_glb.urdf`、`robot_collision_glb.urdf`。`robot_glb.urdf` 和 `robot_collision_glb.urdf` 被跳过。DAE 和 STL 全部重新转换，已有 GLB 不和源文件比较内容。这些已有 GLB 和 URDF 会先进入覆盖确认。
 
+把 `robo_description` 里的 URDF 导出到同级目录 `urdf_glb` 时，`--src` 和 `--dst` 都传 `urdf` 这一层。源是 `urdf` 目录、目标还不存在时，目标本身就是导出目录，URDF 和网格直接写在 `urdf_glb/` 下。在脚本所在目录执行：
+
+```sh
+python3 convert_meshes_to_glb.py \
+  --src robo_description/urdf \
+  --dst robo_description/urdf_glb
+```
+
+`urdf/*.urdf` 按原文件名写入 `urdf_glb/`，包括 `robot_collision.urdf`。网格写到 `urdf_glb/meshes/`，DAE 为 `<名字>_dae.glb`，STL 为 `<名字>_stl.glb`。URDF 里只换扩展名，`package://` 前缀和 `urdf/meshes/` 这段路径保持原样。例如 `robot.urdf` 中：
+
+```xml
+<mesh filename="package://robo_description/urdf/meshes/arm/link1.dae" />
+<mesh filename="package://robo_description/urdf/meshes/arm/link1.stl" />
+<mesh filename="package://robo_description/urdf/meshes/arm/link2.stl" />
+```
+
+变成：
+
+```xml
+<mesh filename="package://robo_description/urdf/meshes/arm/link1_dae.glb" />
+<mesh filename="package://robo_description/urdf/meshes/arm/link1_stl.glb" />
+<mesh filename="package://robo_description/urdf/meshes/arm/link2_stl.glb" />
+```
+
+源目录保持原样。导出结果：
+
+```text
+robo_description/
+├── urdf/
+│   ├── robot.urdf
+│   └── meshes/
+│       └── arm/
+│           ├── link1.dae
+│           ├── link1.stl
+│           └── link2.stl
+└── urdf_glb/
+    ├── robot.urdf
+    └── meshes/
+        └── arm/
+            ├── link1_dae.glb
+            ├── link1_stl.glb
+            └── link2_stl.glb
+```
+
 ## 输出规则
 
 - DAE 变成 `<名字>_dae.glb`

@@ -1,0 +1,36 @@
+# ROS / colcon / catkin build outputs
+/build/
+/install/
+/log/
+/devel/
+/.ros/
+
+# CMake generated files and out-of-source build directories
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+/Testing/
+/Makefile
+
+# Python bytecode, local environments, and tool caches
+__pycache__/
+*.py[cod]
+/.venv/
+/venv/
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+/.coverage
+/.coverage.*
+/htmlcov/
+
+# Local IDE metadata, editor backups, and OS metadata
+/.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+convert_meshes_to_glb

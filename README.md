@@ -1,189 +1,155 @@
-# DAE/STL 转 GLB
+# convert_meshes_to_glb
 
-这个目录里的两个源文件一起用。只运行 Python 脚本，它会在二进制比 C++ 源文件旧时自动编译。
+[中文](README.zh-CN.md)
 
-| 文件 | 作用 |
+Converts the DAE/STL meshes referenced by any URDF into GLB and writes a self-contained directory that a web URDF viewer can load directly.
+
+The tool depends on no description package and never writes into a description package's source tree. A description package can generate the GLB files at build time through the generic extension point `robot_description_generators`, without naming this package, or users can run the command by hand.
+
+| File | Purpose |
 |---|---|
-| `convert_meshes_to_glb.py` | 扫描网格、调用转换、改写 URDF 路径、把材质改成 `KHR_materials_unlit` |
-| `convert_meshes_to_glb.cpp` | 用 Assimp 读取 DAE/STL 并导出 GLB。顶点坐标不改。DAE 根节点上的 Z-up 旋转会被清成单位矩阵 |
+| `scripts/urdf_to_glb.py` | Parses mesh references in URDF files, runs `mesh_to_glb` in parallel, rewrites URDF paths |
+| `src/mesh_to_glb.cpp` | `mesh_to_glb <input> <output.glb>`: reads one DAE/STL with Assimp and exports GLB. Geometry matches RViz: like RViz it ignores the COLLADA `<up_axis>` and keeps node transforms such as the `<unit>` scale. Materials are exported as `KHR_materials_unlit` |
+| `cmake/convert_meshes_to_glb-extras.cmake` | Provides the CMake function `convert_meshes_to_glb()` and registers the extension for the extension point |
+| `cmake/convert_meshes_to_glb_extension.cmake` | File run by the `robot_description_generators` extension point |
+| `test/` | pytest tests, run by `colcon test` |
 
-运行后本目录还会出现两个生成文件，不用手改：
+## Dependencies and build
 
-- `convert_meshes_to_glb`：编译出的程序
-- `convert_meshes_to_glb.jobs`：本次的源路径和目标路径
-
-## 依赖
-
-```sh
-sudo apt install g++ libassimp-dev
-```
-
-## 用法
-
-`--src` 和 `--dst` 都要传入。脚本不设默认目录。每个路径可以是包目录，也可以直接是其中的 `urdf` 目录：
-
-- 路径下有子目录 `urdf/` 时，使用这个子目录
-- 否则路径本身有 `*.urdf` 或子目录 `meshes/` 时，这个路径就是 `urdf` 目录
-- 两种都不是时报错退出，不写文件
-
-下面两条等价：
+This is a ROS 2 package (ament_cmake). Put it under `src/` of a workspace, then:
 
 ```sh
-python3 convert_meshes_to_glb.py --src <包目录> --dst <包目录>
-python3 convert_meshes_to_glb.py --src <包目录>/urdf --dst <包目录>/urdf
+rosdep install --from-paths src/convert_meshes_to_glb -y   # installs libassimp-dev
+colcon build --packages-select convert_meshes_to_glb
+source install/setup.bash
 ```
 
-源和目标可以各用一种。目标还不存在时跟随源：源是包目录，就在目标下建立 `urdf/`；源是 `urdf` 目录，就把目标本身当作 `urdf` 目录。目标已经存在但两种结构都不是，则报错，不写文件。`--materials-only` 也按同样规则定位已有的 `urdf` 目录，再改写其中的 GLB。
+## Usage
 
-导出的 URDF 默认沿用源文件名。`--urdf-suffix` 把传入的文字插在 `.urdf` 前面，分隔符也由这次传入的文字决定。不传这个参数就没有后缀。
+### Generate at build time (recommended)
+
+This package is a member of the package group `robot_description_generators`: its `package.xml` has `<member_of_group>`, it registers an ament resource of that name, and its CMake config registers an extension for the ament extension point of that name. A description package only runs the extension point and never names this package; other generators that join the group later run as well.
+
+Description package `package.xml` (before `<export>`):
+
+```xml
+<group_depend>robot_description_generators</group_depend>
+```
+
+Description package `CMakeLists.txt`:
+
+```cmake
+ament_index_get_resources(_generators "robot_description_generators")
+foreach(_generator IN LISTS _generators)
+  find_package(${_generator} REQUIRED)
+endforeach()
+ament_execute_extensions(robot_description_generators)
+# Re-run CMake when a package is first installed into this workspace.
+get_filename_component(_install_base "${CMAKE_INSTALL_PREFIX}" DIRECTORY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_install_base}")
+if(IS_DIRECTORY "${CMAKE_INSTALL_PREFIX}/share/ament_index/resource_index/packages")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_INSTALL_PREFIX}/share/ament_index/resource_index/packages")
+endif()
+```
+
+- `group_depend` (REP 149) makes colcon build the group members first when they are in the workspace. rosdep does not resolve package groups, so it never asks for them. Without any generator the description package builds as before.
+- The last lines reconfigure the description package when a new package is first installed into the workspace (a new package directory appears in the install space), so a generator added later takes effect on the next build. Normal builds do not reconfigure.
+- When the extension point runs, this package converts `urdf/*.urdf` of the description package and skips `*_collision.urdf` by default. Set `convert_meshes_to_glb_EXCLUDE` before `ament_execute_extensions` to change that.
+- The output is generated in the build directory and installed to `share/<package>/urdf/`, in the same layout as the manual mode below. The source tree is untouched and colcon tracks the files: after deleting `install/` a rebuild restores them, and packaging includes them.
+- After any file under `urdf/` changes, the next build reruns the conversion, and only meshes whose content changed are converted again. Changes to meshes of other referenced packages do not trigger a rerun.
+
+Without the extension point, call the function directly: `find_package(convert_meshes_to_glb REQUIRED)`, then `convert_meshes_to_glb([EXCLUDE <glob>...] [SUFFIX <text>])`.
+
+### Adding another generator
+
+1. Add `<member_of_group>robot_description_generators</member_of_group>` to `package.xml`.
+2. Add `ament_index_register_resource("robot_description_generators")` to `CMakeLists.txt`.
+3. In the extras loaded by `find_package`, call `ament_register_extension("robot_description_generators" "<package>" "<file>.cmake")`. The file runs in the CMake scope of the description package and can use `CMAKE_CURRENT_SOURCE_DIR` and `PROJECT_NAME`.
+
+### Convert an installed description package by hand
+
+Give the package name. The tool finds the installed `share` directory through the ament index, converts its `urdf/*.urdf`, and writes the result into the same `urdf/`, next to the originals:
 
 ```sh
-python3 convert_meshes_to_glb.py --src <源包目录> --dst <目标包目录> --urdf-suffix _glb
+source install/setup.bash
+ros2 run convert_meshes_to_glb urdf_to_glb my_robot_description --exclude '*_collision.urdf'
 ```
-
-上面这条会把 `A.urdf` 写成 `A_glb.urdf`。`--ignore-suffix` 跳过文件名（不含 `.urdf`）已经以这段文字结尾的 URDF，避免再次导出时把 `A_glb.urdf` 写成 `A_glb_glb.urdf`。不传则不跳过。
-
-```sh
-python3 convert_meshes_to_glb.py \
-  --src <包目录> --dst <包目录> \
-  --urdf-suffix _glb --ignore-suffix _glb
-```
-
-目标里已有文件时，脚本先列出这些路径并询问 `覆盖以上文件？[y/n]`。回答 `y` 后才写入。其它回答会取消，已有文件和新文件都不写。没有已有目标时不询问。每个写完的文件打印 `覆盖 <路径>` 或 `新增 <路径>`。标准输入不是终端时不会默认覆盖。
-
-`--materials-only` 不写 URDF，不能同时带 `--urdf-suffix` 或 `--ignore-suffix`。
-
-只重写目标目录里已有 GLB 的材质，不再转换网格。这种跑法只需要 `--dst`：
-
-```sh
-python3 convert_meshes_to_glb.py --dst <目标包目录> --materials-only
-```
-
-成功时最后一行是 `materials rewritten: <数量>`。C++ 程序若发现 DAE 根矩阵不是预期的 Z-up，或 STL 根矩阵不是单位矩阵，会打印 `FAIL` 并以非零状态退出，避免写出和关节对不齐的模型。
-
-## 例子
-
-脚本读取 `urdf/*.urdf` 和 `urdf/meshes/` 下的 DAE、STL。`--src` 传包目录或直接传 `urdf` 目录都可以。网格在 URDF 中的路径是 `package://robo_description/urdf/meshes/...`。`package.xml` 和其他文件不参与转换，也不会被复制。
-
-源目录：
 
 ```text
-robo_description/
-└── urdf/
-    ├── robot.urdf
-    └── meshes/
-        └── arm/
-            ├── link1.dae
-            ├── link1.stl
-            └── link2.stl
+install/my_robot_description/share/my_robot_description/urdf/
+├── <model>.urdf                      # unchanged
+├── <model>_glb.urdf                  # added
+└── meshes/base/
+    ├── base_link.dae                 # unchanged
+    └── base_link_dae.glb             # added
 ```
 
-`robot.urdf` 里对应三条网格：
+- Only a suffix is added to the original file name (default `_glb`, see `--suffix`): `package://my_robot_description/urdf/meshes/base/base_link.dae` becomes `package://my_robot_description/urdf/meshes/base/base_link_dae.glb`. RViz, `ros2 pkg prefix` and other ROS tools find it without a rebuild.
+- Converted URDF path: `$(ros2 pkg prefix my_robot_description)/share/my_robot_description/urdf/<model>_glb.urdf`.
+- URDF files that already end with the suffix (earlier output) are skipped, so no `<model>_glb_glb.urdf` is created.
+- Meshes from other packages, or from outside `urdf/` of this package, go to `urdf/meshes/<package>/<path in package>`. If such a path collides with a mesh of this package, the tool exits with an error.
+- The result lives only in the install space; the source tree is unchanged. With `--symlink-install` the tool only adds files and never writes into the source through a symlink.
+- If the description package's launch file lists models from `urdf/*.urdf`, `<model>_glb` appears among the choices; its initial configuration needs a launch file that handles suffixed model names.
+- Rebuilding the description package keeps these files, but after deleting `install/` the command must be run again. Run it again as well after URDF or mesh changes.
+- `--exclude` skips URDF files by file name glob and can be repeated, for example `*_collision.urdf` to keep only visual models.
+- If the package is installed somewhere without write access (such as `/opt/ros`), the tool exits with an error; use `--out` to choose a directory. The layout stays the same and mesh references stay `package://<package>/urdf/...`.
+- `--package <package>=<source dir> --out <dir>` converts a package straight from its source; the CMake function calls it this way.
 
-```xml
-<mesh filename="package://robo_description/urdf/meshes/arm/link1.dae" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link1.stl" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link2.stl" />
-```
-
-`link1.dae` 导出为 `link1_dae.glb`，`link1.stl` 和 `link2.stl` 都导出为对应的 `_stl.glb`。有没有同名 DAE 不影响 STL 的文件名。在脚本所在目录执行：
+### Convert any URDF files
 
 ```sh
-python3 convert_meshes_to_glb.py \
-  --src robo_description \
-  --dst robo_description_glb \
-  --urdf-suffix _glb
+ros2 run convert_meshes_to_glb urdf_to_glb <urdf>... --out <output dir>
 ```
 
-不传 `--urdf-suffix` 时，目标里的 URDF 仍叫 `robot.urdf`。上面这条把它写成 `robot_glb.urdf`。导出结果：
+Mesh references in the output use relative paths `meshes/...`, so the whole directory can be copied to a static web server. If the viewer only accepts `package://`, add `--package-name`.
 
-```text
-robo_description_glb/
-└── urdf/
-    ├── robot_glb.urdf
-    └── meshes/
-        └── arm/
-            ├── link1_dae.glb
-            ├── link1_stl.glb
-            └── link2_stl.glb
-```
+| Argument | Description |
+|---|---|
+| `<package>` or `<urdf>...` | A package name (looked up through `--package` or the ament index), or one or more URDF files. Expand xacro to URDF first |
+| `--out` | Output directory. Defaults to `<share>/urdf` for a package; required for URDF files |
+| `--exclude PATTERN` | For a package: skip URDF file names matching the glob. Can be repeated |
+| `--suffix` | Text inserted before `.urdf` of output URDF files, default `_glb` |
+| `--package NAME=DIR` | Directory of `package://NAME`. Can be repeated. Otherwise the ament index is used |
+| `--package-name NAME` | For URDF files only: write meshes as `package://NAME/meshes/...` |
+| `--yes` | Overwrite existing files that this tool did not create, without asking |
+| `--jobs N` | Number of parallel conversions, default the CPU count |
 
-`robot_glb.urdf` 里的三条路径变成：
+Mesh references may use `package://`, `file://`, absolute paths, or paths relative to the URDF file. Meshes of one URDF can come from several packages.
 
-```xml
-<mesh filename="package://robo_description/urdf/meshes/arm/link1_dae.glb" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link1_stl.glb" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link2_stl.glb" />
-```
+## Naming
 
-源目录和目标目录不同时，源目录保持原样。把 `--src` 换成 `robo_description/urdf`、`--dst` 换成 `robo_description_glb/urdf`，结果相同。
+- A DAE becomes `<name>_dae.glb`, an STL becomes `<name>_stl.glb`. Meshes in other formats are copied unchanged.
+- A mesh `package://<package>/<path>` goes to `meshes/<package>/<path>`; for a package, meshes under its own `urdf/` keep their path relative to `urdf/`. Meshes not from a package go to `meshes/_file/<absolute path>`.
+- URDF files written to the same directory share meshes.
+- Only `<mesh filename=...>` is rewritten; the rest of the URDF is unchanged.
 
-同一目录再次导出时，`--src` 和 `--dst` 传同一个包，并跳过已经带后缀的 URDF：
+## Materials
+
+Assimp exports `KHR_materials_pbrSpecularGlossiness` by default, which the web viewer's three.js renders almost black. Materials are therefore exported as `KHR_materials_unlit` with the DAE diffuse color; STL files have no material and get light grey `0.8`.
+
+## Incremental runs, overwrites and checks
+
+`.urdf_to_glb.json` in the output directory records every file of the last run with the sha256 of its source, plus the hash of `mesh_to_glb`:
+
+- A mesh whose source content is unchanged is skipped. The check uses content, not modification times. When `mesh_to_glb` changes, everything is converted again.
+- Files of the last run that are no longer referenced are deleted. Only files recorded in the manifest are deleted.
+- Recorded files are overwritten directly. Other existing files with the same name are listed first, with a prompt; only `y` writes them. When standard input is not a terminal the tool exits instead, unless `--yes` is given. Source URDF files and meshes are never overwritten.
+
+If `mesh_to_glb` cannot import or export a mesh, it prints `FAIL` and exits non-zero. Meshes are converted to `<output>.tmp` first; only when all succeed are the files renamed and the URDF files written. If any fails, the temporary files are deleted, nothing is written, and the script exits with status 1.
+
+## Limitations
+
+- The COLLADA `<up_axis>` is ignored, as in RViz: URDF meshes must already be in the link frame, which is also what RViz shows.
+- DAE files with external textures are untested.
+- xacro must be expanded to URDF first.
+
+## Tests
 
 ```sh
-python3 convert_meshes_to_glb.py \
-  --src robo_description \
-  --dst robo_description \
-  --urdf-suffix _glb \
-  --ignore-suffix _glb
+colcon build --packages-select convert_meshes_to_glb
+colcon test --packages-select convert_meshes_to_glb
+colcon test-result --verbose
 ```
 
-`robot.urdf` 和 `robot_collision.urdf` 会重新写成 `robot_glb.urdf`、`robot_collision_glb.urdf`。`robot_glb.urdf` 和 `robot_collision_glb.urdf` 被跳过。DAE 和 STL 全部重新转换，已有 GLB 不和源文件比较内容。这些已有 GLB 和 URDF 会先进入覆盖确认。
-
-把 `robo_description` 里的 URDF 导出到同级目录 `urdf_glb` 时，`--src` 和 `--dst` 都传 `urdf` 这一层。源是 `urdf` 目录、目标还不存在时，目标本身就是导出目录，URDF 和网格直接写在 `urdf_glb/` 下。在脚本所在目录执行：
-
-```sh
-python3 convert_meshes_to_glb.py \
-  --src robo_description/urdf \
-  --dst robo_description/urdf_glb
-```
-
-`urdf/*.urdf` 按原文件名写入 `urdf_glb/`，包括 `robot_collision.urdf`。网格写到 `urdf_glb/meshes/`，DAE 为 `<名字>_dae.glb`，STL 为 `<名字>_stl.glb`。URDF 里只换扩展名，`package://` 前缀和 `urdf/meshes/` 这段路径保持原样。例如 `robot.urdf` 中：
-
-```xml
-<mesh filename="package://robo_description/urdf/meshes/arm/link1.dae" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link1.stl" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link2.stl" />
-```
-
-变成：
-
-```xml
-<mesh filename="package://robo_description/urdf/meshes/arm/link1_dae.glb" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link1_stl.glb" />
-<mesh filename="package://robo_description/urdf/meshes/arm/link2_stl.glb" />
-```
-
-源目录保持原样。导出结果：
-
-```text
-robo_description/
-├── urdf/
-│   ├── robot.urdf
-│   └── meshes/
-│       └── arm/
-│           ├── link1.dae
-│           ├── link1.stl
-│           └── link2.stl
-└── urdf_glb/
-    ├── robot.urdf
-    └── meshes/
-        └── arm/
-            ├── link1_dae.glb
-            ├── link1_stl.glb
-            └── link2_stl.glb
-```
-
-## 输出规则
-
-- DAE 变成 `<名字>_dae.glb`
-- STL 变成 `<名字>_stl.glb`。旁边有没有同名 DAE 不影响这个名字
-- 只在目标 `urdf` 目录写入 URDF 副本，并把其中的 `.dae`、`.stl` 换成上面的文件名。目录和 `package://` 前缀不动。源目录和目标目录不同时，源目录里的 URDF 和网格不动
-- 不传 `--urdf-suffix` 时，URDF 副本与源文件同名。传入的后缀写在扩展名前面，例如 `_glb` 使 `A.urdf` 变成 `A_glb.urdf`
-- `--ignore-suffix _glb` 不读取 `A_glb.urdf` 和 `A_collision_glb.urdf`。`A_collision.urdf` 仍会写成 `A_collision_glb.urdf`
-
-## 为什么要这样转
-
-查看器加载网格时会丢掉根节点的位移和旋转，再把整台机器人绕 X 轴转 -90 度。DAE 的 Z-up 修正写在这个根节点上，丢掉之后网格和关节对不齐。GLB 因此保留原始 Z-up 顶点，根节点保持单位矩阵。
-
-Assimp 默认导出的高光-光泽度材质在当前灯光下几乎是黑的。脚本在导出后把材质改成 `KHR_materials_unlit`，查看器再把它换成已经用于 DAE 的 Phong 材质。
+This runs ament lint (copyright, cpplint, uncrustify, flake8, pep257 and others) and `test/test_urdf_to_glb.py`. When running pytest directly, tests that convert meshes need `MESH_TO_GLB_BINARY` set to the built `mesh_to_glb`, and are skipped otherwise; the CMake extension point test also needs `CONVERT_MESHES_TO_GLB_PREFIX` set to an install prefix that contains this package. If pytest tests are skipped with a plugin loading error, `export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` before building and testing.
